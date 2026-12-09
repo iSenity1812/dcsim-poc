@@ -1,0 +1,7 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: otel-gateway
+    static_configs:
+      - targets: ['otel-gateway:8889']

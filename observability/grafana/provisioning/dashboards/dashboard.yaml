@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: DCIM
+    orgId: 1
+    folder: DCIM
+    type: file
+    disableDeletion: false
+    editable: false
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

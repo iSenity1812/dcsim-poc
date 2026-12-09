@@ -1,0 +1,211 @@
+networks:
+  rack01_net:
+    driver: bridge
+    name: dcsim_rack01_net
+    ipam:
+      config:
+        - subnet: 10.10.1.0/24
+
+services:
+  # ==========================================
+  # NODE 1: rack01-node01 (10.10.1.11) -> 3 containers
+  # ==========================================
+  rack01-node01:
+    build: .
+    container_name: rack01-node01
+    hostname: rack01-node01
+    user: "0:0"
+    cpus: '2.0'
+    mem_limit: 512m
+    environment:
+      - NODE_HOSTNAME=rack01-node01
+      - NODE_IP=10.10.1.11
+      - RACK_ID=rack-01
+      - NODE_MODEL=Dell PowerEdge R750
+      - NODE_CPU_LIMIT=2.0
+      - DC_RACK_ID=rack-01
+      - AGENT_MODE=simulated
+      - OS_TYPE=linux
+      - OPAMP_SERVER_URL=ws://opamp-server:4320/v1/opamp
+      - OTLP_GATEWAY_URL=otel-gateway:4317
+    volumes:
+      - node01_agent_state:/var/lib/telemetry-agent
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      rack01_net:
+        ipv4_address: 10.10.1.11
+    ports:
+      - "9101:9100" # sim-daemon
+      - "9201:9101" # node_exporter
+      - "8081:8081" # svc1-rust
+
+  node01-db:
+    image: redis:7-alpine
+    container_name: node01-db
+    network_mode: "service:rack01-node01"
+    mem_limit: 64m
+    volumes:
+      - redis_data:/data
+    labels:
+      dcsim.rack: "rack-01"
+      dcsim.node: "rack01-node01"
+      dcsim.role: "database"
+    depends_on:
+      - rack01-node01
+
+  node01-svc1-rust:
+    build: ./svc1-rust
+    container_name: node01-svc1-rust
+    network_mode: "service:rack01-node01"
+    environment:
+      LISTEN_ADDR: 0.0.0.0:8081
+      REDIS_ADDR: redis://127.0.0.1:6379/
+      NODE_HOSTNAME: rack01-node01
+      RACK_ID: rack-01
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-gateway:4317
+    labels:
+      dcsim.rack: "rack-01"
+      dcsim.node: "rack01-node01"
+      dcsim.role: "workload"
+    depends_on:
+      - rack01-node01
+      - node01-db
+
+  # ==========================================
+  # NODE 2: rack01-node02 (10.10.1.12) -> 2 containers
+  # ==========================================
+  rack01-node02:
+    build: .
+    container_name: rack01-node02
+    hostname: rack01-node02
+    user: "0:0"
+    cpus: '2.0'
+    mem_limit: 512m
+    environment:
+      - NODE_HOSTNAME=rack01-node02
+      - NODE_IP=10.10.1.12
+      - RACK_ID=rack-01
+      - NODE_MODEL=HPE ProLiant DL380
+      - NODE_CPU_LIMIT=2.0
+      - DC_RACK_ID=rack-01
+      - AGENT_MODE=simulated
+      - OS_TYPE=linux
+      - OPAMP_SERVER_URL=ws://opamp-server:4320/v1/opamp
+      - OTLP_GATEWAY_URL=otel-gateway:4317
+    volumes:
+      - node02_agent_state:/var/lib/telemetry-agent
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      rack01_net:
+        ipv4_address: 10.10.1.12
+    ports:
+      - "9102:9100" # sim-daemon
+      - "9202:9101" # node_exporter
+      - "8080:8080" # API gateway
+
+  node02-svc2-go:
+    build: ./svc2-go
+    container_name: node02-svc2-go
+    network_mode: "service:rack01-node02"
+    environment:
+      SVC1_URL: http://10.10.1.11:8081
+      NODE_HOSTNAME: rack01-node02
+      RACK_ID: rack-01
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-gateway:4318
+    labels:
+      dcsim.rack: "rack-01"
+      dcsim.node: "rack01-node02"
+      dcsim.role: "workload"
+    depends_on:
+      - rack01-node02
+      - node01-svc1-rust
+
+  api-gateway:
+    build: ./api-gateway
+    container_name: api-gateway
+    network_mode: "service:rack01-node02"
+    environment:
+      NODE_HOSTNAME: rack01-node02
+      RACK_ID: rack-01
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-gateway:4318
+      ORDERS_URL: http://localhost:8082
+      INVENTORY_URL: http://10.10.1.11:8081
+    labels:
+      dcsim.rack: "rack-01"
+      dcsim.node: "rack01-node02"
+      dcsim.role: "gateway"
+    depends_on:
+      - rack01-node02
+      - node02-svc2-go
+
+  k6-loadgen:
+    image: grafana/k6:latest
+    container_name: k6-loadgen
+    command: ["run", "/scripts/script.js"]
+    environment:
+      TARGET_URL: http://10.10.1.12:8080
+    volumes:
+      - ./loadgen/script.js:/scripts/script.js:ro
+    networks:
+      - rack01_net
+    depends_on:
+      - api-gateway
+    labels:
+      dcsim.rack: "rack-01"
+      dcsim.node: "rack01-node02"
+      dcsim.role: "load-generator"
+  opamp-server:
+    build: ./opamp-server
+    ports:
+      - "4320:4320"
+    networks:
+      - rack01_net
+
+  otel-gateway:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml", "--feature-gates=-exporter.prometheus.DisableResourceToTelemetryConversion"]
+    volumes:
+      - ./observability/otel-gateway-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4317:4317" # OTLP gRPC cho Physical Host / VM
+      - "4318:4318" # OTLP HTTP
+    networks:
+      - rack01_net
+
+  prometheus:
+    image: prom/prometheus:latest
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - rack01_net
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_AUTH_BASIC_ENABLED: "true"
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_SECURITY_ADMIN_USER: "admin"
+      GF_SECURITY_ADMIN_PASSWORD: "admin123"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    networks:
+      - rack01_net
+
+volumes:
+  prometheus_data:
+  redis_data:
+    name: dcsim_redis_data
+  node01_agent_state:
+  node02_agent_state:
+  grafana_data:

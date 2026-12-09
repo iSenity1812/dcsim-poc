@@ -1,0 +1,31 @@
+name: dcsim-dc2
+
+services:
+  dc2-vm-01:
+    build:
+      context: .
+      dockerfile: telemetry-agent/Dockerfile
+    container_name: dc2-vm-01
+    hostname: dc2-vm-01
+    environment:
+      NODE_HOSTNAME: dc2-vm-01
+      NODE_IP: 10.10.1.21
+      DC_RACK_ID: rack-dc2
+      AGENT_MODE: vm
+      OS_TYPE: linux
+      OPAMP_SERVER_URL: ws://opamp-server:4320/v1/opamp
+      OTLP_GATEWAY_URL: otel-gateway:4317
+    volumes:
+      - node01_agent_state:/var/lib/telemetry-agent
+    networks:
+      rack01_net:
+        ipv4_address: 10.10.1.21
+
+networks:
+  rack01_net:
+    external: true
+    name: dcsim_rack01_net
+
+volumes:
+  node01_agent_state:
+    name: dcsim_dc2_node01_agent_state
